@@ -41,5 +41,5 @@ dev = [
 cmf-watch-client = "cmf_watch_client.cli.main:main"
 
 [project.urls]
-Homepage = "https://github.com/joshuapassos/CMF-Watch-Pro-2-BLE-Protocol"
-Repository = "https://github.com/joshuapassos/CMF-Watch-Pro-2-BLE-Protocol"
+Homepage = "https://github.com/ArunaK-netizen/cmf_watch_python_client"
+Repository = "https://github.com/ArunaK-netizen/cmf_watch_python_client"

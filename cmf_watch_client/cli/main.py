@@ -11,7 +11,7 @@ import sys
 from typing import Optional
 
 from ..ble.client import CmfWatchClient
-from ..experiment.models import ActivityType, GroundTruthMethod, IntensityLevel
+from ..experiment.models import ActivityType, IntensityLevel, ReferenceData
 from ..experiment.recorder import ExperimentRecorder
 from ..experiment.storage import TrialStorageManager
 from ..storage.json_exporter import JSONStorageExporter
@@ -155,7 +155,7 @@ async def cmd_experiment_start(args) -> None:
 
     activity = ActivityType(args.activity) if args.activity else ActivityType.WALK
     intensity = IntensityLevel(args.intensity) if args.intensity else IntensityLevel.NORMAL
-    method = GroundTruthMethod(args.method) if args.method else GroundTruthMethod.TRACK
+    method = args.method or "track"
 
     print("\n========================================================")
     print("      CMF Watch Client — Experiment 01 Recorder          ")
@@ -187,29 +187,38 @@ async def cmd_experiment_start(args) -> None:
             trial_id=trial_id,
             activity=activity,
             intensity=intensity,
-            ground_truth_method=method,
-            target_distance_m=args.target,
+            planned_distance_m=args.target,
             user_height_cm=args.height,
-            notes=args.notes,
         )
 
-        input(">>> Press ENTER to START trial recording...")
+        await asyncio.to_thread(input, ">>> Press ENTER to START trial recording...")
         recorder.start_recording()
         print(f"\n[+] Recording trial '{trial_id}'... Walk/run your target distance now.")
 
-        input("\n>>> Press ENTER when the physical trial is COMPLETE...")
-        
-        gt_dist_str = input("\n[?] Enter actual physical Ground-Truth Distance (in meters) [e.g. 400.0]: ").strip()
+        await asyncio.to_thread(input, "\n>>> Press ENTER when the physical trial is COMPLETE...")
+        gt_dist_str = (await asyncio.to_thread(
+            input,
+            "\n[?] Enter actual physical reference distance in meters (or press ENTER to skip): "
+        )).strip()
         gt_dist = float(gt_dist_str) if gt_dist_str else None
 
-        notes_input = input("[?] Enter optional observational notes (or press ENTER to skip): ").strip()
-        if notes_input:
-            recorder.notes = notes_input
-
-        trial = recorder.stop_recording(ground_truth_distance_m=gt_dist)
+        notes_input = (await asyncio.to_thread(
+            input,
+            "[?] Enter optional observational notes (or press ENTER to skip): "
+        )).strip()
+        notes = "\n".join(filter(None, [args.notes, notes_input])) or None
+        reference = ReferenceData(
+            reference_method=method,
+            reference_distance_m=gt_dist,
+            notes=notes,
+        ) if gt_dist is not None else None
+        recorder.stop_recording()
+        telemetry = await client.sync_health_data(timeout=20.0)
+        trial = recorder.finalize_trial(telemetry, reference_data=reference)
 
         saved_path = storage.save_trial(trial)
 
+        watch = trial.watch_data
         derived = trial.derived_metrics
         raw = trial.raw_observations
 
@@ -218,13 +227,13 @@ async def cmd_experiment_start(args) -> None:
         print("========================================================")
         print(f"Trial ID:              {trial.metadata.trial_id}")
         print(f"Active Duration:       {raw.total_duration_seconds:.1f} seconds")
-        print(f"Watch Final Steps:     {raw.watch_final_steps} steps")
-        print(f"Watch Distance:        {derived.watch_reported_distance_m:.1f} m")
-        print(f"Average Cadence:       {derived.average_cadence_spm:.1f} spm")
-        print(f"Calculated Mean Stride:{derived.calculated_mean_stride_m:.3f} m")
-        if derived.ground_truth_distance_m is not None:
-            print(f"Ground-Truth Distance: {derived.ground_truth_distance_m:.1f} m")
-            print(f"Baseline Error:        {derived.baseline_error_m:+.2f} m ({derived.baseline_error_percentage:+.2f}%)")
+        print(f"Watch Final Steps:     {watch.watch_final_steps} steps")
+        print(f"Watch Distance:        {watch.watch_final_distance_m:.1f} m")
+        print(f"Average Cadence:       {watch.watch_average_cadence_spm:.1f} spm")
+        print(f"Calculated Mean Stride:{watch.watch_calculated_mean_stride_m:.3f} m")
+        if derived.distance_error_m is not None:
+            print(f"Reference Distance:    {reference.reference_distance_m:.1f} m")
+            print(f"Distance Error:        {derived.distance_error_m:+.2f} m ({derived.distance_error_percentage:+.2f}%)")
         print(f"\n[+] Trial successfully validated and saved to '{saved_path}'")
         print("========================================================\n")
 
@@ -248,12 +257,12 @@ def cmd_experiment_list(args) -> None:
     print("-" * 75)
     for t in trials:
         m = t.metadata
-        r = t.raw_observations
+        w = t.watch_data
         d = t.derived_metrics
         dt_str = m.date_time.strftime("%Y-%m-%d")
-        gt_str = f"{d.ground_truth_distance_m:.1f} m" if d.ground_truth_distance_m is not None else "N/A"
-        err_str = f"{d.baseline_error_percentage:+.1f}%" if d.baseline_error_percentage is not None else "N/A"
-        print(f"{m.trial_id:<12} {dt_str:<12} {m.activity.value:<8} {r.watch_final_steps:<7} {d.watch_reported_distance_m:<10.1f} {gt_str:<14} {err_str:<8}")
+        gt_str = f"{t.reference_data.reference_distance_m:.1f} m" if t.reference_data else "N/A"
+        err_str = f"{d.distance_error_percentage:+.1f}%" if d.distance_error_percentage is not None else "N/A"
+        print(f"{m.trial_id:<12} {dt_str:<12} {m.activity.value:<8} {w.watch_final_steps:<7} {w.watch_final_distance_m:<10.1f} {gt_str:<14} {err_str:<8}")
     print("============================================================\n")
 
 
